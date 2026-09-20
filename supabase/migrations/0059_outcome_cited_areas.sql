@@ -15,8 +15,8 @@
 -- names must stay in sync with evaluator.DIMENSION_MAP (test_outcomes.py asserts this).
 --
 -- Depends on nothing (ref_id is a soft reference to outcome_feedback.ref_id, like
--- assessment_links -> assessment_facts). NOT APPLIED TO PRODUCTION -- written and
--- reviewed only; apply via `supabase db push` or the SQL editor.
+-- assessment_links -> assessment_facts). APPLIED TO PRODUCTION 2026-09-20 via the Supabase
+-- SQL editor; verified: RLS on, 1 policy, app_audits_rw has select/insert and no delete.
 
 create table if not exists outcome_cited_areas (
   id          bigserial primary key,
