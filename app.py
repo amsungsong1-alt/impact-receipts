@@ -5361,6 +5361,75 @@ def _render_revision_delta_strip(delta: dict) -> None:
     )
 
 
+def _render_computation_chain(submission: dict, ev: dict) -> None:
+    """Laudon & Laudon (2020) Fig. 1.4, Processing stage: show the transformation from
+    declared data to the final status, not just the end number. Display-only over
+    utils.computation_chain.build_computation_chain() -- every value shown is one
+    evaluate_submission() already produced."""
+    _scored_on = ""
+    _ts = st.session_state.get("_export_ref_timestamp", "")
+    if _ts:
+        try:
+            _scored_on = datetime.strptime(_ts, "%Y%m%d_%H%M%S").strftime("%Y-%m-%d")
+        except ValueError:
+            _scored_on = ""
+    try:
+        from utils.computation_chain import build_computation_chain
+        _chain = build_computation_chain(submission, ev, scored_on=_scored_on)
+    except Exception:
+        return
+
+    st.caption(f"Provenance: {_chain['provenance_line']}")
+    with st.expander("🧮 How this result was computed", expanded=False):
+        st.caption(
+            "Data becomes information in stages. Each step below uses only what you "
+            "declared — nothing is estimated or filled in."
+        )
+        st.markdown("**1 · What you declared**")
+        for _label, _val in _chain["declared"]:
+            st.caption(f"- {_label}: {_val}")
+
+        st.markdown("**2 · Quality checks**")
+        if _chain["quality_lines"]:
+            for _q in _chain["quality_lines"]:
+                st.caption(f"- {_q}")
+            if _chain["quality_multiplier"] not in (None, 1, 1.0):
+                st.caption(
+                    f"- Content-quality multiplier applied to both axes: ×{_chain['quality_multiplier']}"
+                )
+        else:
+            st.caption("- No data-quality flags raised.")
+
+        st.markdown("**3 · Scored on eight criteria**")
+        for _row in _chain["criteria"]:
+            st.caption(f"- {_row['criterion']} ({_row['axis']}): {_row['score']} / {_row['max']}")
+        for _adj in _chain["adjustments"]:
+            _size = f" ({_adj['value']:+})" if _adj["value"] is not None else ""
+            st.caption(f"- Adjustment · {_adj['axis']}: {_adj['label']}{_size}")
+
+        st.markdown("**4 · Axis totals**")
+        for _axis, _vals in _chain["axes"].items():
+            if _vals["final"] is None:
+                continue
+            _raw = _vals["raw"]
+            _path = f"{_raw} → {_vals['final']}" if _raw is not None and _raw != _vals["final"] else f"{_vals['final']}"
+            st.caption(f"- {_axis}: {_path} / 5.0")
+
+        st.markdown("**5 · Compared to your threshold → status**")
+        if _chain["threshold"] is None or _chain["status"] is None:
+            st.caption("- Threshold unavailable for this result.")
+        else:
+            _st = _chain["status"]
+            _track = f" ({_chain['track_label']})" if _chain["track_label"] else ""
+            st.caption(f"- Threshold for your organisation type: {_chain['threshold']}{_track}")
+            st.caption(
+                f"- Confidence {'meets' if _st['confidence_meets'] else 'below'} · "
+                f"Clarity {'meets' if _st['clarity_meets'] else 'below'}"
+            )
+            if _st["verdict"]:
+                st.caption(f"- Status: {_st['verdict']}")
+
+
 def render_var_review():
     """Dark VAR panel shown while the confidence check is running."""
     st.markdown(
@@ -8833,6 +8902,8 @@ def _render_result_card(submission: dict, ev: dict, card_idx: int = 0, donor: st
                     "this is a systemic gap, not a one-off. Worth addressing at the process level, "
                     "not just fixing this one result."
                 )
+
+    _render_computation_chain(submission, ev)
 
     # D2 -- Laudon Ch.12 pp.477-478, sensitivity analysis: "what would move
     # the needle?" Deterministic, no AI call -- see evaluator.compute_criterion_sensitivity().
