@@ -5361,6 +5361,104 @@ def _render_revision_delta_strip(delta: dict) -> None:
     )
 
 
+def _render_team_briefs(subs: list, evs: list, timestamp: str) -> None:
+    """Laudon & Laudon (2020) Fig. 1.4, Output stage: the right form for the right reader.
+    The Readiness Card is the donor-facing view; these are the two internal ones (programme
+    staff: what to fix this week; internal learning: what would we do differently), built by
+    utils.briefs from the SAME already-scored result -- nothing new is scored or generated.
+    Built on demand behind a button, not on every rerun: render_screen_2 reruns on every widget
+    click and a PDF conversion is not free. Internal working documents, so deliberately NOT
+    registered for ?verify= and never scheduling a donor-outcome follow-up."""
+    st.markdown("**Briefs for your team**")
+    if st.session_state.get("_briefs_ready_for") != timestamp:
+        st.caption(
+            "The same scored result, written for two other readers: a short brief for "
+            "programme staff (what to fix this week) and an internal learning brief."
+        )
+        if st.button("📎 Prepare team briefs", key="prepare_briefs_btn"):
+            st.session_state["_briefs_ready_for"] = timestamp
+            st.rerun()
+        return
+
+    _email = st.session_state.get("user_email", "")
+    try:
+        _generated_on = datetime.strptime(timestamp, "%Y%m%d_%H%M%S").strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        _generated_on = datetime.now().strftime("%Y-%m-%d")
+
+    # Learning-brief inputs: each is best-effort and independent, so one unavailable source
+    # (no DB, no history yet, signed out) just drops its section instead of the whole brief.
+    _revision = None
+    _streak = None
+    _trend = None
+    _indicator_findings = None
+    _interrogator = []
+    _asm_ids = st.session_state.get("_assessment_ids") or []
+    if _email:
+        try:
+            from utils.assessment_links import get_delta, detect_systemic_gap_streak
+            _delta = get_delta(_asm_ids[0]) if _asm_ids else None
+            if _delta:
+                from utils.assessment_facts import get_rule_changes
+                _revision = {"delta": _delta, "changes": get_rule_changes(
+                    _email, _asm_ids[0], _delta.get("parent_assessment_id", ""))}
+            _streak = detect_systemic_gap_streak(_email)
+        except Exception:
+            pass
+        try:
+            _trend = _compute_monthly_trend_summary(_email)
+        except Exception:
+            pass
+        try:
+            from utils.indicator_stewardship import find_indicator_inconsistencies
+            _indicator_findings = find_indicator_inconsistencies(_email)
+        except Exception:
+            pass
+    for _sub_i, _ev_i in zip(subs, evs):
+        try:
+            from utils.interrogator import select_questions
+            _donor = _sub_i.get("donor", "")
+            _interrogator.append(
+                select_questions(_ev_i.get("rule_trace", []), _donor, _sub_i)
+                if _donor and _ev_i.get("rule_trace") else []
+            )
+        except Exception:
+            _interrogator.append([])
+
+    try:
+        from utils.briefs import build_programme_brief_html, build_learning_brief_html
+        _programme_html = build_programme_brief_html(subs, evs, generated_on=_generated_on)
+        _learning_html = build_learning_brief_html(
+            subs, evs, generated_on=_generated_on, revision=_revision, streak_dimension=_streak,
+            monthly_trend=_trend, indicator_findings=_indicator_findings, interrogator=_interrogator,
+        )
+    except Exception:
+        st.warning("Couldn't build the team briefs just now. Your Readiness Card is unaffected.")
+        return
+
+    _bc1, _bc2 = st.columns(2)
+    for _col, _label, _html, _stem in (
+        (_bc1, "Programme staff brief", _programme_html, "programme_brief"),
+        (_bc2, "Internal learning brief", _learning_html, "learning_brief"),
+    ):
+        with _col:
+            _pdf = _html_to_pdf_bytes(_html)
+            if _pdf:
+                st.download_button(
+                    f"📄 {_label}", data=_pdf, file_name=f"{_stem}_{timestamp}.pdf",
+                    mime="application/pdf", use_container_width=True, key=f"{_stem}_pdf_btn",
+                )
+            else:
+                st.download_button(
+                    f"⬇️ {_label} (HTML)", data=_html.encode("utf-8"), file_name=f"{_stem}_{timestamp}.html",
+                    mime="text/html", use_container_width=True, key=f"{_stem}_html_btn",
+                )
+    st.caption(
+        "Internal working documents — built only from your inputs and ImpactProof's checks, "
+        "not for submission to a donor (the Readiness Card is the donor-facing view)."
+    )
+
+
 def _render_fix_change_ledger(delta: dict, child_id: str) -> None:
     """Laudon & Laudon (2020) Fig. 1.4, Feedback stage: record what actually changed
     as a result of a review, not just that the score moved. Deterministic diff of the
@@ -10098,6 +10196,7 @@ def render_screen_2():
             # non-technical NGO officer.
             with st.expander("Technical details (for support)", expanded=False):
                 st.code(_last_verif[2], language="text")
+        _render_team_briefs(subs, evs, timestamp)
     else:
         st.info("📄 **Your score is above.** Upgrade to download the Readiness Card.")
         _render_paywall(prompt_context="limit_hit")

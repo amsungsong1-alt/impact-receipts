@@ -781,10 +781,122 @@ def run_donor_reason_flow():
           "admin panel renders populated/withheld/empty/erroring.")
 
 
+def run_team_briefs_render():
+    """Output stage (Fig. 1.4): _render_team_briefs() builds the two internal briefs only on demand,
+    only for the current run, degrades PDF -> HTML, and never takes the Readiness Card down with it.
+    Bare mode can't click or download, so st.button/st.download_button/st.rerun are swapped for fakes."""
+    failures = []
+    import copy
+    from test_app import CASES
+    import utils.briefs as briefs_mod
+
+    sub = copy.deepcopy(CASES["weak"])
+    sub["learning_notes"] = "We learned follow-up calls help."
+    ev = evaluator.evaluate_submission(sub)
+    ts = "20260920_101500"
+
+    real = {n: getattr(st, n) for n in ("button", "download_button", "rerun")}
+    real_pdf = app._html_to_pdf_bytes
+    real_builders = (briefs_mod.build_programme_brief_html, briefs_mod.build_learning_brief_html)
+    downloads, reruns = [], []
+    st.download_button = lambda label, data=None, **k: downloads.append(
+        {"label": label, "data": data, "key": k.get("key"), "mime": k.get("mime"), "file": k.get("file_name")}) or False
+    st.rerun = lambda *a, **k: reruns.append(1)
+
+    def _reset(email=""):
+        st.session_state.clear()
+        if email:
+            st.session_state["user_email"] = email
+        downloads.clear()
+        reruns.clear()
+
+    try:
+        # 1. Not requested yet: nothing is built or offered (no PDF cost on every rerun).
+        _reset()
+        st.button = lambda *a, **k: False
+        app._html_to_pdf_bytes = lambda html: (_ for _ in ()).throw(AssertionError("PDF built before being requested"))
+        app._render_team_briefs([sub], [ev], ts)
+        if downloads:
+            failures.append("no download should be offered before the user asks for the briefs")
+
+        # 2. Clicking "Prepare" records the run it was requested for and reruns once.
+        st.button = lambda label, key=None, **k: key == "prepare_briefs_btn"
+        app._render_team_briefs([sub], [ev], ts)
+        if st.session_state.get("_briefs_ready_for") != ts or len(reruns) != 1 or downloads:
+            failures.append("Prepare should set _briefs_ready_for to this run, rerun once, and offer nothing yet")
+
+        # 3. Ready: two PDF downloads, correct types/names.
+        st.button = lambda *a, **k: False
+        app._html_to_pdf_bytes = lambda html: b"%PDF-fake"
+        downloads.clear()
+        app._render_team_briefs([sub], [ev], ts)
+        keys = sorted(d["key"] for d in downloads)
+        if keys != ["learning_brief_pdf_btn", "programme_brief_pdf_btn"]:
+            failures.append(f"expected the two PDF download buttons, got {keys}")
+        if any(d["mime"] != "application/pdf" or not str(d["file"]).endswith(f"_{ts}.pdf") for d in downloads):
+            failures.append(f"PDF downloads need application/pdf and a timestamped .pdf name: {downloads}")
+
+        # 4. A stale flag from an earlier scoring run must not serve old briefs for a new result.
+        downloads.clear()
+        app._render_team_briefs([sub], [ev], "20260920_235959")
+        if downloads:
+            failures.append("a briefs-ready flag from a different run must not build/serve briefs")
+
+        # 5. PDF unavailable: fall back to HTML, carrying the user's own reflection into the learning brief.
+        app._html_to_pdf_bytes = lambda html: None
+        st.session_state["_briefs_ready_for"] = ts
+        downloads.clear()
+        app._render_team_briefs([sub], [ev], ts)
+        by_key = {d["key"]: d for d in downloads}
+        if sorted(by_key) != ["learning_brief_html_btn", "programme_brief_html_btn"]:
+            failures.append(f"expected the two HTML fallback buttons, got {sorted(by_key)}")
+        else:
+            if any(d["mime"] != "text/html" for d in downloads):
+                failures.append("HTML fallback must be text/html")
+            if b"Programme staff brief" not in by_key["programme_brief_html_btn"]["data"]:
+                failures.append("programme HTML fallback has the wrong content")
+            if b"We learned follow-up calls help." not in by_key["learning_brief_html_btn"]["data"]:
+                failures.append("the user's own reflection must reach the learning brief")
+
+        # 6. Signed in with every optional data source unavailable/erroring still builds both briefs.
+        _reset("nobody@example.com")
+        st.session_state["_briefs_ready_for"] = ts
+        app._html_to_pdf_bytes = lambda html: b"%PDF-fake"
+        app._render_team_briefs([sub], [ev], ts)
+        if len(downloads) != 2:
+            failures.append(f"signed-in render with no DB/history should still offer both briefs, got {len(downloads)}")
+
+        # 7. A builder failure warns and offers nothing -- and never raises into the results screen.
+        _reset()
+        st.session_state["_briefs_ready_for"] = ts
+        briefs_mod.build_programme_brief_html = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            app._render_team_briefs([sub], [ev], ts)
+        except Exception as exc:
+            failures.append(f"a failing brief builder leaked out of the results screen: {exc!r}")
+        if downloads:
+            failures.append("a failed build must not offer a download")
+    finally:
+        for n, fn in real.items():
+            setattr(st, n, fn)
+        app._html_to_pdf_bytes = real_pdf
+        briefs_mod.build_programme_brief_html, briefs_mod.build_learning_brief_html = real_builders
+        st.session_state.clear()
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: team briefs -- built only on request and only for the current run, PDF with HTML fallback, "
+          "user reflections carried through, degrades without DB, builder failure never breaks the screen.")
+
+
 if __name__ == "__main__":
     run_signin_entry_points()
     run_loop_renderers()
     run_donor_reason_flow()
+    run_team_briefs_render()
     run_user_email_overwrite_guard()
     run_portfolio_heatmap_sample_gate()
     run_readiness_card_crosswalk_tags()

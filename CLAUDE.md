@@ -730,10 +730,31 @@ Feedback) — Phase 1 makes it visible without new schema or any scoring change:
   impossible by design — submission text is never stored outside opt-in `audits`.
 
 **Phase 2, shipped:** donor-reason capture on the outcome banner (see "Outcome feedback loop"
-above).
+above), and audience-specific briefs (Output stage):
 
-**Deliberately not built (needs a decision, not a diff):** audience-segmented exports (Phase 2,
-next); intake fields for source type/site/
+- **Team briefs.** `utils/briefs.py` builds two internal views from the SAME already-scored result —
+  `build_programme_brief_html()` ("what needs correcting this week": status vs. the org's own
+  threshold, top fixes ranked by `score_impact_value` with blank owner/done lines, weakest link,
+  what would move the score, data-quality flags to double-check) and `build_learning_brief_html()`
+  ("what would we do differently?": the fix→change ledger, a repeated-gap streak, this month's
+  trend, indicators reported inconsistently, the user's OWN `learning_notes`/`limitations_notes`
+  reproduced verbatim, and pre-authored interrogator questions for checks that fired). The
+  Readiness Card stays the donor-facing accountability view. Every learning-brief section appears
+  only when real data backs it — nothing is padded, and a result with no reflections gets the app's
+  own writing prompt, not invented notes. Pure string assembly like `utils/receipts.py`, **but every
+  interpolated value goes through `html.escape()`** because these embed user-authored text
+  (`receipts.py` doesn't, since its data is trusted). `app.py::_render_team_briefs()` builds them on
+  demand behind a "Prepare team briefs" button (not on every rerun — PDF conversion isn't free),
+  keyed to the current scoring run's timestamp so a stale flag can't serve old briefs for a new
+  result, PDF via `_html_to_pdf_bytes()` with an HTML fallback, and gated exactly like the
+  Readiness Card (`_report_allowed`). They are internal working documents: **not** registered for
+  `?verify=` and they never schedule a donor-outcome follow-up. CSS is deliberately plain (xhtml2pdf
+  ignores body padding for tables, so page margins use `@page`); verified by rendering real PDFs to
+  images, not just string assertions. The engine's own `gap_rationale` is intentionally omitted —
+  it describes the Confidence/Clarity balance, not why a criterion is weakest, and reads as a
+  contradiction on a "what to fix" page.
+
+**Deliberately not built (needs a decision, not a diff):** intake fields for source type/site/
 enumerator/date (Phase 3 — new schema and a scoring question); an auto-generated beneficiary
 "community summary" (the app holds no data about beneficiaries' situations, so any text would be
 invented); a Mastercard Foundation crosswalk (no researched source exists in
@@ -741,7 +762,7 @@ invented); a Mastercard Foundation crosswalk (no researched source exists in
 
 ## Testing
 
-Forty-one plain-`assert` golden-test files (11,144 lines total), no pytest, no network calls, no mocking framework
+Forty-two plain-`assert` golden-test files (11,478 lines total), no pytest, no network calls, no mocking framework
 (API-calling functions are tested by temporarily swapping `council._call_haiku`, or
 `utils.paystack.requests`/`utils.db._get_client`/`utils.auth._get_client`, for a fake;
 `test_audits.py`/`test_crm.py`/`test_outcomes.py`/`test_verification.py`/
@@ -821,13 +842,17 @@ python test_impact_linked_readiness.py # Impact-Linked Readiness Module: contrac
 python test_computation_chain.py # Ch.1 Fig. 1.4 Processing stage: chain values equal the engine's own,
                                  # sparse input reads "not stated" (never guessed), provenance line claims
                                  # only what was self-declared, PROVENANCE_ANSWER_KEYS in sync with evaluator
+python test_briefs.py           # Ch.1 Fig. 1.4 Output stage: programme/learning briefs -- engine values verbatim,
+                                 # fixes ranked+capped, sections only with real data, user text HTML-escaped,
+                                 # self-contained (no assets/URLs), deterministic, real xhtml2pdf conversion
 python test_i18n.py             # currency conversion, geoIP routing, ROI copy, Paystack checkout routing
 python test_security.py         # app.py-level regression tests (user_email overwrite guard, portfolio
                                  # heatmap sample gate, Readiness Card crosswalk tags, verify landing page,
                                  # Agency Dashboard MIS/DSS/ESS views, Ch.9 C5 admin RBAC gate + the
                                  # behavioural CRM dashboard's render-without-raising; Ch.1 Fig. 1.4:
                                  # sign-in overlay entry points, computation-chain/fix-change-ledger renderers,
-                                 # the donor-reason outcome-banner submit path + admin panel)
+                                 # the donor-reason outcome-banner submit path + admin panel, the team-briefs
+                                 # prepare/download/fallback flow)
 python test_upload_guard.py     # Ch.8 C1: extension/size/magic-byte checks, macro-bearing Office
                                  # files rejected outright (never sanitized)
 python test_document_retention.py # Ch.8 C1: static source-inspection guard -- fails if any upload
