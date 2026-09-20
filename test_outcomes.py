@@ -191,7 +191,157 @@ def run_acceptance_stats():
           "withholding, and pending-row exclusion verified.")
 
 
+def run_cited_areas():
+    """Donor-reason capture (Fig. 1.4 Feedback stage): which areas the donor raised on a
+    revised/rejected report -- ownership, enum-only, dedup, stats, and rule-base guidance."""
+    failures = []
+    original_get_engine = outcomes._get_engine
+    engine = _fresh_engine()
+    outcomes._get_engine = lambda: engine
+    email = "mel@example.com"
+    try:
+        def _answered(ref, response, who=email):
+            outcomes.schedule_followup(ref, who, "readiness_card", score_band="Weak")
+            fb = outcomes.get_pending_followup(who)
+            assert fb and fb["ref_id"] == ref, "test setup: expected this ref to be the oldest pending"
+            assert outcomes.record_response(fb["id"], who, response)
+            return fb["id"]
+
+        rejected_id = _answered("IMP-R1", "Rejected")
+
+        # Wrong email's hash cannot attach areas to someone else's outcome.
+        if outcomes.record_cited_areas(rejected_id, "attacker@example.com", ["Directness"]) != 0:
+            failures.append("record_cited_areas succeeded with the wrong email's hash")
+
+        # Enum-only: anything outside CITED_AREAS is dropped, duplicates collapse.
+        n = outcomes.record_cited_areas(
+            rejected_id, email, ["Verification", "Verification", "Recency", "not a real area", "<script>"])
+        if n != 2:
+            failures.append(f"expected 2 new rows (Verification, Recency), got {n}")
+        # A repeat submit adds nothing already stored, but does add a genuinely new area.
+        if outcomes.record_cited_areas(rejected_id, email, ["Verification", "Other"]) != 1:
+            failures.append("a repeat submit should only add the genuinely new area (Other)")
+        with Session(engine) as session:
+            stored = sorted(r.area for r in session.query(outcomes.OutcomeCitedArea).all())
+        if stored != ["Other", "Recency", "Verification"]:
+            failures.append(f"stored areas should be exactly the 3 valid unique ones, got {stored}")
+
+        # Refused unless the outcome is answered AND negative.
+        accepted_id = _answered("IMP-A1", "Accepted")
+        if outcomes.record_cited_areas(accepted_id, email, ["Scope"]) != 0:
+            failures.append("areas must not be recorded against an 'Accepted' outcome")
+        outcomes.schedule_followup("IMP-P1", email, "readiness_card")
+        pending_id = outcomes.get_pending_followup(email)["id"]
+        if outcomes.record_cited_areas(pending_id, email, ["Scope"]) != 0:
+            failures.append("areas must not be recorded against a still-pending outcome")
+        if outcomes.record_cited_areas(rejected_id, email, []) != 0 or outcomes.record_cited_areas(0, email, ["Scope"]) != 0:
+            failures.append("empty areas / missing id should be a no-op")
+        outcomes.skip_followup(pending_id, email)
+
+        # Stats: below MIN_BAND_SAMPLE the share is withheld but raw counts show.
+        stats = outcomes.compute_cited_area_stats()
+        if stats["n_negative_responses"] != 1 or stats["n_with_areas"] != 1:
+            failures.append(f"expected 1 negative response / 1 respondent with areas, got {stats}")
+        if any(a["share_pct"] is not None for a in stats["areas"]):
+            failures.append("share_pct must be withheld below MIN_BAND_SAMPLE respondents")
+        if {a["area"]: a["n_cited"] for a in stats["areas"]} != {"Verification": 1, "Recency": 1, "Other": 1}:
+            failures.append(f"per-area counts wrong: {stats['areas']}")
+
+        # At MIN_BAND_SAMPLE respondents, shares appear (n_cited / respondents) and sort most-cited first.
+        for i in range(outcomes.MIN_BAND_SAMPLE - 1):
+            fid = _answered(f"IMP-N{i}", "Revisions requested")
+            outcomes.record_cited_areas(fid, email, ["Verification"])
+        stats = outcomes.compute_cited_area_stats()
+        if stats["n_with_areas"] != outcomes.MIN_BAND_SAMPLE:
+            failures.append(f"expected {outcomes.MIN_BAND_SAMPLE} respondents, got {stats['n_with_areas']}")
+        top = stats["areas"][0]
+        if top["area"] != "Verification" or top["n_cited"] != outcomes.MIN_BAND_SAMPLE or top["share_pct"] != 100.0:
+            failures.append(f"Verification should top the list at a 100.0% share, got {top}")
+        recency = next(a for a in stats["areas"] if a["area"] == "Recency")
+        if recency["share_pct"] != 10.0:
+            failures.append(f"Recency cited by 1 of 10 respondents should be 10.0%, got {recency['share_pct']}")
+
+        # No engine / missing table degrade to empty, never raise.
+        outcomes._get_engine = lambda: None
+        if outcomes.compute_cited_area_stats() != {"n_negative_responses": 0, "n_with_areas": 0, "areas": []}:
+            failures.append("no engine should give the all-zero stats shape")
+        if outcomes.record_cited_areas(rejected_id, email, ["Scope"]) != 0:
+            failures.append("no engine should record 0 rows, not raise")
+        bare = create_engine("sqlite:///:memory:")  # engine with NO tables at all
+        outcomes._get_engine = lambda: bare
+        if outcomes.compute_cited_area_stats()["areas"] != [] or outcomes.record_cited_areas(1, email, ["Scope"]) != 0:
+            failures.append("a missing table must degrade to empty/0, not raise")
+    finally:
+        outcomes._get_engine = original_get_engine
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: donor-cited areas -- hash ownership, enum-only + dedup, negative-outcome-only, "
+          "MIN_BAND_SAMPLE share gate, ordering, and missing-table degradation verified.")
+
+
+def run_cited_area_vocabulary_and_guidance():
+    failures = []
+    import os
+    import re
+    import evaluator
+    import utils.inference as inference
+
+    # The plain-language vocabulary must cover exactly the 8 real criteria plus "Other" -- and
+    # match 0059's CHECK constraint, so a renamed criterion can't silently desync the three.
+    expected = set(evaluator.DIMENSION_MAP) | {"Other"}
+    if set(outcomes.CITED_AREAS) != expected:
+        failures.append(f"CITED_AREAS drifted from evaluator.DIMENSION_MAP: {set(outcomes.CITED_AREAS) ^ expected}")
+    sql_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "supabase", "migrations",
+                            "0059_outcome_cited_areas.sql")
+    with open(sql_path, encoding="utf-8") as f:
+        sql = f.read()
+    check_body = sql.split("check (area in (")[1].split("))")[0]
+    in_check = set(re.findall(r"'(\w+)'", check_body))
+    if in_check != set(outcomes.CITED_AREAS):
+        failures.append(f"0059's CHECK constraint {sorted(in_check)} != CITED_AREAS {sorted(outcomes.CITED_AREAS)}")
+
+    # Guidance comes straight from the real rule base -- every criterion has rules, order is kept.
+    guidance = outcomes.guidance_for_cited_areas(["Verification", "Recency", "Verification", "Other", "bogus"])
+    if [g["area"] for g in guidance] != ["Verification", "Recency"]:
+        failures.append(f"expected [Verification, Recency] (deduped; Other/bogus dropped), got {[g['area'] for g in guidance]}")
+    rationales = {" ".join(str(r.get("rationale")).split()) for r in inference.load_rule_base()}
+    for g in guidance:
+        for rule in g["rules"]:
+            if rule["rationale"] not in rationales:
+                failures.append(f"guidance text not from the rule base (fabricated?): {rule['rationale'][:60]!r}")
+    for criterion in evaluator.DIMENSION_MAP:
+        if not outcomes.guidance_for_cited_areas([criterion]):
+            failures.append(f"no rule-base guidance for criterion {criterion!r}")
+    if len(outcomes.guidance_for_cited_areas(["Directness"], max_rules_per_area=1)[0]["rules"]) != 1:
+        failures.append("max_rules_per_area not respected")
+    if outcomes.guidance_for_cited_areas([]) != [] or outcomes.guidance_for_cited_areas(None) != []:
+        failures.append("empty/None areas should yield no guidance")
+
+    # A missing/unreadable rule base degrades to no guidance, never raises.
+    real_load = inference.load_rule_base
+    inference.load_rule_base = lambda: (_ for _ in ()).throw(RuntimeError("rules dir gone"))
+    try:
+        if outcomes.guidance_for_cited_areas(["Verification"]) != []:
+            failures.append("a failing rule-base load should yield no guidance")
+    finally:
+        inference.load_rule_base = real_load
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: cited-area vocabulary in sync with DIMENSION_MAP and 0059's CHECK; guidance is verbatim "
+          "rule-base text, deduped, capped, and degrades to nothing.")
+
+
 if __name__ == "__main__":
     run_schedule_and_fetch()
     run_record_and_skip()
     run_acceptance_stats()
+    run_cited_areas()
+    run_cited_area_vocabulary_and_guidance()

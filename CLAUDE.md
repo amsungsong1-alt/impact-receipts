@@ -254,6 +254,27 @@ benchmark feature's `MIN_BENCHMARK_SAMPLE`. This table is intentionally **not** 
 `purge_account_audit_content()`/`purge_account_crm_events()` — there's no plaintext email to
 purge, and the hash alone was never reversible to an account in the first place.
 
+**Donor-reason capture (Fig. 1.4 Feedback stage, Phase 2).** When the answer is "Revisions
+requested" or "Rejected", the banner also asks (optionally) which areas the donor raised — the 8
+criteria in plain language plus "Other" (`utils/outcomes.py::CITED_AREAS`). Stored in a
+**separate** table, `outcome_cited_areas` (migration `0059`), not a column on `outcome_feedback`:
+a new column on the live table would have broken every existing query if the migration weren't
+applied yet, whereas a missing table only loses this feature (`record_cited_areas()` is
+best-effort and returns 0; `compute_cited_area_stats()` degrades to empty). Same hash-only privacy
+model as `outcome_feedback`; **enum values only**, enforced by a database `CHECK` constraint
+(`test_outcomes.py` asserts the vocabulary, `evaluator.DIMENSION_MAP` and the CHECK stay in sync).
+After answering, `_render_outcome_thanks()` shows what to strengthen in each cited area, read
+verbatim from `knowledge/rules/*.yaml` via `guidance_for_cited_areas()` — deterministic, nothing
+generated. The admin dashboard gets a "What donors raised" table (`_render_admin_cited_area_stats()`),
+counts always shown, share withheld below `MIN_BAND_SAMPLE`. It is a signal for reviewing the rule
+base, never a score input. Also fixes a latent bug: the old banner's "Thanks — recorded" (which
+carried the acceptance-rate payoff) was drawn and then discarded by the immediate `st.rerun()`, and
+claimed success even if nothing was written; it now persists via `st.session_state["_outcome_thanks"]`
+and reports a failed save honestly. **Not yet done:** comparing what donors cited against which
+criterion was weakest at export time — needs a `weakest_dimension` captured on `outcome_feedback` at
+`schedule_followup()` time (a schema change to the live table), so that agreement rate isn't
+computed yet.
+
 ## CRM behavioural segmentation & customer profiles (Laudon Ch.9)
 
 `customer_profiles` (`supabase/migrations/0024`) consolidates every touch point this app
@@ -708,8 +729,11 @@ Feedback) — Phase 1 makes it visible without new schema or any scoring change:
   edited YAML rule would otherwise look "resolved" by the user's revision. Field-by-field diffs are
   impossible by design — submission text is never stored outside opt-in `audits`.
 
-**Deliberately not built (needs a decision, not a diff):** audience-segmented exports (Phase 2);
-donor-reason capture on the outcome banner (Phase 2); intake fields for source type/site/
+**Phase 2, shipped:** donor-reason capture on the outcome banner (see "Outcome feedback loop"
+above).
+
+**Deliberately not built (needs a decision, not a diff):** audience-segmented exports (Phase 2,
+next); intake fields for source type/site/
 enumerator/date (Phase 3 — new schema and a scoring question); an auto-generated beneficiary
 "community summary" (the app holds no data about beneficiaries' situations, so any text would be
 invented); a Mastercard Foundation crosswalk (no researched source exists in
@@ -717,7 +741,7 @@ invented); a Mastercard Foundation crosswalk (no researched source exists in
 
 ## Testing
 
-Forty-one plain-`assert` golden-test files (10,848 lines total), no pytest, no network calls, no mocking framework
+Forty-one plain-`assert` golden-test files (11,144 lines total), no pytest, no network calls, no mocking framework
 (API-calling functions are tested by temporarily swapping `council._call_haiku`, or
 `utils.paystack.requests`/`utils.db._get_client`/`utils.auth._get_client`, for a fake;
 `test_audits.py`/`test_crm.py`/`test_outcomes.py`/`test_verification.py`/
@@ -744,7 +768,10 @@ python test_audits.py           # saved audits, logframe library, benchmark, acc
 python test_crm.py              # crm events, agency-ready detection, account segmentation, purge;
                                  # Ch.9 behavioural segmentation (all 7 segments), MEL-calendar-aware
                                  # churn (behavioural + revenue), time-to-second-assessment
-python test_outcomes.py         # outcome feedback scheduling, hash-based ownership, acceptance-rate stats
+python test_outcomes.py         # outcome feedback scheduling, hash-based ownership, acceptance-rate stats;
+                                 # Fig. 1.4 donor-reason capture: enum-only/dedup/negative-only cited areas,
+                                 # MIN_BAND_SAMPLE share gate, vocabulary in sync with DIMENSION_MAP + 0059's
+                                 # CHECK, guidance verbatim from the rule base, missing-table degradation
 python test_verification.py     # export reference-ID hashing, recording, and ?verify= lookup
 python test_assessment_links.py # Ch.12 revision-linking: record/list/delta, hash isolation, no-DB degradation
 python test_inference.py        # Ch.11 expert-system rule base: YAML loads, condition parser, firing-trace
@@ -799,7 +826,8 @@ python test_security.py         # app.py-level regression tests (user_email over
                                  # heatmap sample gate, Readiness Card crosswalk tags, verify landing page,
                                  # Agency Dashboard MIS/DSS/ESS views, Ch.9 C5 admin RBAC gate + the
                                  # behavioural CRM dashboard's render-without-raising; Ch.1 Fig. 1.4:
-                                 # sign-in overlay entry points, computation-chain/fix-change-ledger renderers)
+                                 # sign-in overlay entry points, computation-chain/fix-change-ledger renderers,
+                                 # the donor-reason outcome-banner submit path + admin panel)
 python test_upload_guard.py     # Ch.8 C1: extension/size/magic-byte checks, macro-bearing Office
                                  # files rejected outright (never sanitized)
 python test_document_retention.py # Ch.8 C1: static source-inspection guard -- fails if any upload

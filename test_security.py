@@ -653,9 +653,138 @@ def run_loop_renderers():
           "across populated/sparse/unavailable/erroring inputs.")
 
 
+def run_donor_reason_flow():
+    """Donor-reason capture (Fig. 1.4 Feedback stage): the outcome banner asks which areas the
+    donor raised ONLY on a negative answer, records them best-effort after the response, and
+    hands the rule-base guidance to _render_outcome_thanks() via session_state (the banner
+    itself disappears on rerun). Bare mode can't click, so widgets and rerun are swapped for
+    fakes -- same approach as run_signin_entry_points()."""
+    failures = []
+    import utils.outcomes as outcomes
+
+    real = {n: getattr(st, n) for n in ("button", "radio", "multiselect", "rerun")}
+    real_outcomes = {n: getattr(outcomes, n) for n in
+                     ("get_pending_followup", "record_response", "record_cited_areas",
+                      "compute_acceptance_stats", "compute_cited_area_stats", "skip_followup")}
+    calls = {"multiselect": 0, "cited": [], "rerun": 0, "response": []}
+
+    def _setup(choice, cited, saved=True):
+        st.session_state.clear()
+        calls.update({"multiselect": 0, "cited": [], "rerun": 0, "response": []})
+        st.button = lambda label, key=None, **k: bool(key and key.startswith("_outcome_submit"))
+        st.radio = lambda *a, **k: choice
+        def _ms(*a, **k):
+            calls["multiselect"] += 1
+            return list(cited)
+        st.multiselect = _ms
+        st.rerun = lambda *a, **k: calls.__setitem__("rerun", calls["rerun"] + 1)
+        outcomes.get_pending_followup = lambda email: {
+            "id": 7, "ref_id": "IMP-7", "export_type": "readiness_card", "score_band": "Weak"}
+        def _rr(fid, email, response):
+            calls["response"].append(response)
+            return saved
+        outcomes.record_response = _rr
+        outcomes.record_cited_areas = lambda fid, email, areas: calls["cited"].append(list(areas)) or len(areas)
+        outcomes.compute_acceptance_stats = lambda: [
+            {"score_band": "Weak", "n_decided": 12, "n_accepted": 3, "acceptance_rate": 25.0}]
+
+    try:
+        # 1. Negative answer + named areas: areas recorded, guidance + payoff handed to the thanks panel.
+        _setup("Rejected", ["Verification", "Recency"])
+        app._render_outcome_followup_banner("mel@example.com")
+        if calls["multiselect"] != 1:
+            failures.append("the areas question should be asked on a negative answer")
+        if calls["cited"] != [["Verification", "Recency"]]:
+            failures.append(f"record_cited_areas not called with the chosen areas: {calls['cited']}")
+        thanks = st.session_state.get("_outcome_thanks")
+        if not thanks or [g["area"] for g in thanks["guidance"]] != ["Verification", "Recency"]:
+            failures.append(f"guidance for the cited areas missing from _outcome_thanks: {thanks}")
+        elif "25.0%" not in thanks["payoff"]:
+            failures.append("the acceptance-rate payoff should be carried to the thanks panel")
+        if calls["rerun"] != 1:
+            failures.append(f"expected exactly one rerun after a saved answer, got {calls['rerun']}")
+
+        # 2. Accepted: the areas question is never shown, nothing cited.
+        _setup("Accepted", ["Verification"])
+        app._render_outcome_followup_banner("mel@example.com")
+        if calls["multiselect"] != 0:
+            failures.append("the areas question must NOT be asked on a non-negative answer")
+        if calls["cited"] or (st.session_state.get("_outcome_thanks") or {}).get("guidance"):
+            failures.append("nothing should be cited or guided on an 'Accepted' answer")
+        if not st.session_state.get("_outcome_thanks"):
+            failures.append("a plain answer should still produce the thanks panel")
+
+        # 3. Negative answer, no areas chosen: still records the response, no cited call, no guidance.
+        _setup("Revisions requested", [])
+        app._render_outcome_followup_banner("mel@example.com")
+        if calls["response"] != ["Revisions requested"] or calls["cited"]:
+            failures.append("with no areas chosen, only the response should be recorded")
+
+        # 4. The response itself failed to save: no thanks, no cited areas, no rerun (and no false "recorded").
+        _setup("Rejected", ["Scope"], saved=False)
+        app._render_outcome_followup_banner("mel@example.com")
+        if st.session_state.get("_outcome_thanks") or calls["cited"] or calls["rerun"]:
+            failures.append("a failed save must not claim success, record areas, or rerun")
+
+        # 5. record_cited_areas blowing up must not lose the already-recorded response or the thanks.
+        _setup("Rejected", ["Scope"])
+        outcomes.record_cited_areas = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("table missing"))
+        try:
+            app._render_outcome_followup_banner("mel@example.com")
+        except Exception as exc:
+            failures.append(f"a failing record_cited_areas leaked out of the banner: {exc!r}")
+        if not st.session_state.get("_outcome_thanks"):
+            failures.append("the thanks panel should still appear when only the areas write failed")
+
+        # 6. The thanks panel and admin panel render (populated, empty, erroring) without raising.
+        st.session_state.clear()
+        app._render_outcome_thanks()  # nothing pending -> silently nothing
+        st.session_state["_outcome_thanks"] = {
+            "payoff": " Reports in the **Weak** band were accepted 25.0% of the time (n=12).",
+            "guidance": outcomes.guidance_for_cited_areas(["Verification"])}
+        st.button = lambda *a, **k: False
+        app._render_outcome_thanks()
+        st.session_state["_outcome_thanks"] = {"payoff": "", "guidance": []}
+        app._render_outcome_thanks()
+        for label, stats in (
+            ("populated", {"n_negative_responses": 14, "n_with_areas": 12, "areas": [
+                {"area": "Verification", "n_cited": 9, "share_pct": 75.0},
+                {"area": "Other", "n_cited": 1, "share_pct": 8.3}]}),
+            ("withheld", {"n_negative_responses": 2, "n_with_areas": 1, "areas": [
+                {"area": "Recency", "n_cited": 1, "share_pct": None}]}),
+            ("empty", {"n_negative_responses": 0, "n_with_areas": 0, "areas": []}),
+        ):
+            outcomes.compute_cited_area_stats = lambda s=stats: s
+            try:
+                app._render_admin_cited_area_stats()
+            except Exception as exc:
+                failures.append(f"_render_admin_cited_area_stats raised on the {label} case: {exc!r}")
+        outcomes.compute_cited_area_stats = lambda: (_ for _ in ()).throw(RuntimeError("db down"))
+        try:
+            app._render_admin_cited_area_stats()
+        except Exception as exc:
+            failures.append(f"_render_admin_cited_area_stats raised when the stats load failed: {exc!r}")
+    finally:
+        for n, fn in real.items():
+            setattr(st, n, fn)
+        for n, fn in real_outcomes.items():
+            setattr(outcomes, n, fn)
+        st.session_state.clear()
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: donor-reason flow -- areas asked only on a negative answer, recorded best-effort after "
+          "the response, guidance handed to the thanks panel, failed saves never claim success, "
+          "admin panel renders populated/withheld/empty/erroring.")
+
+
 if __name__ == "__main__":
     run_signin_entry_points()
     run_loop_renderers()
+    run_donor_reason_flow()
     run_user_email_overwrite_guard()
     run_portfolio_heatmap_sample_gate()
     run_readiness_card_crosswalk_tags()

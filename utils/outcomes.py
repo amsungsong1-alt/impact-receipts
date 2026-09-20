@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, BigInteger, Integer, Text, DateTime, Float, func
+from sqlalchemy import Column, BigInteger, Integer, Text, DateTime, Float, UniqueConstraint, func
 from sqlalchemy.orm import declarative_base, Session
 
 from metrics import session_hash
@@ -41,6 +41,24 @@ _DECIDED_RESPONSES = ("Accepted", "Revisions requested", "Rejected")
 MIN_BAND_SAMPLE = 10  # same safeguard as utils.audits.MIN_BENCHMARK_SAMPLE -- don't cite a
                       # rate computed from a near-empty band.
 
+# Donor-reason capture (Fig. 1.4 Feedback stage): asked only when the donor's decision was
+# negative. Plain-language descriptions of ImpactProof's 8 criteria -- donors don't use our
+# criterion names, so the label leads with what a donor would actually say. Keys must equal
+# evaluator.DIMENSION_MAP's keys (asserted in test_outcomes.py) plus "Other"; the same set is
+# enforced at the database level by 0059's CHECK constraint, so no free text can be stored.
+NEGATIVE_RESPONSES = ("Revisions requested", "Rejected")
+CITED_AREAS = {
+    "Directness":   "the evidence didn't directly show the result",
+    "Verification": "the evidence wasn't independently verified or reviewed",
+    "Recency":      "the evidence was out of date",
+    "Definition":   "the result or indicator wasn't clearly defined",
+    "Measurement":  "how it was measured was unclear or weak",
+    "Integrity":    "data was missing or there was no clear audit trail",
+    "Scope":        "coverage or sample size was too limited",
+    "Governance":   "ownership, review or decision-making wasn't clear",
+    "Other":        "something else, or not sure",
+}
+
 
 class OutcomeFeedback(Base):
     __tablename__ = "outcome_feedback"
@@ -55,6 +73,17 @@ class OutcomeFeedback(Base):
     clarity_score = Column(Float)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     responded_at = Column(DateTime(timezone=True))
+
+
+class OutcomeCitedArea(Base):
+    """One row per (report, area the donor raised). Enum values only -- see 0059."""
+    __tablename__ = "outcome_cited_areas"
+    __table_args__ = (UniqueConstraint("ref_id", "user_hash", "area"),)
+    id = Column(_PK, primary_key=True)
+    ref_id = Column(Text, nullable=False)
+    user_hash = Column(Text, nullable=False)
+    area = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 _engine = None
@@ -216,3 +245,109 @@ def compute_acceptance_stats() -> list[dict]:
         })
     results.sort(key=lambda r: r["n_decided"], reverse=True)
     return results
+
+
+def record_cited_areas(feedback_id: int, email: str, areas: list) -> int:
+    """Best-effort: stores which areas the donor raised, for an outcome the caller has already
+    recorded as 'Revisions requested'/'Rejected' via record_response(). Returns the number of
+    NEW rows written (0 on any refusal or DB failure -- never raises, and never affects the
+    already-recorded response, since this writes to a separate table).
+
+    Same hash-only ownership check as record_response(): the supplied email's hash must match
+    the outcome row's own. Refuses unless that row is 'answered' with a negative response (the
+    question is only ever asked then), silently drops anything outside CITED_AREAS (enum-only,
+    matching 0059's CHECK constraint), and de-duplicates so a double-submit can't double-count."""
+    if not feedback_id or not email:
+        return 0
+    wanted = []
+    for a in areas or []:
+        if a in CITED_AREAS and a not in wanted:
+            wanted.append(a)
+    if not wanted:
+        return 0
+    engine = _get_engine()
+    if not engine:
+        return 0
+    try:
+        with Session(engine) as session:
+            row = session.get(OutcomeFeedback, feedback_id)
+            if (not row or row.user_hash != session_hash(email) or row.status != "answered"
+                    or row.response not in NEGATIVE_RESPONSES):
+                return 0
+            existing = {
+                r[0] for r in session.query(OutcomeCitedArea.area)
+                .filter(OutcomeCitedArea.ref_id == row.ref_id, OutcomeCitedArea.user_hash == row.user_hash)
+                .all()
+            }
+            new = [a for a in wanted if a not in existing]
+            for a in new:
+                session.add(OutcomeCitedArea(ref_id=row.ref_id, user_hash=row.user_hash, area=a))
+            session.commit()
+            return len(new)
+    except Exception:
+        return 0
+
+
+def compute_cited_area_stats() -> dict:
+    """What donors raised, for the admin view: how many reports were revised/rejected, how many
+    of those respondents said which areas, and per area how many cited it. An area's SHARE is
+    withheld (None) below MIN_BAND_SAMPLE respondents -- same near-empty-sample safeguard as
+    compute_acceptance_stats(); raw counts are always shown, matching that function's n_decided.
+
+    Returns {"n_negative_responses", "n_with_areas", "areas": [{"area", "n_cited",
+    "share_pct" (of respondents who named any area; None below MIN_BAND_SAMPLE)}, ...]},
+    most-cited first. Degrades to all-zero/empty on any failure or a missing table."""
+    empty = {"n_negative_responses": 0, "n_with_areas": 0, "areas": []}
+    engine = _get_engine()
+    if not engine:
+        return empty
+    try:
+        with Session(engine) as session:
+            n_negative = (session.query(OutcomeFeedback)
+                          .filter(OutcomeFeedback.status == "answered",
+                                  OutcomeFeedback.response.in_(NEGATIVE_RESPONSES))
+                          .count())
+            rows = session.query(OutcomeCitedArea.ref_id, OutcomeCitedArea.user_hash,
+                                 OutcomeCitedArea.area).all()
+    except Exception:
+        return empty
+
+    respondents = {(ref, uh) for ref, uh, _ in rows}
+    counts: dict = {}
+    for _ref, _uh, area in rows:
+        counts[area] = counts.get(area, 0) + 1
+    n_with_areas = len(respondents)
+    areas = [
+        {"area": area, "n_cited": n,
+         "share_pct": round(n / n_with_areas * 100, 1) if n_with_areas >= MIN_BAND_SAMPLE else None}
+        for area, n in counts.items()
+    ]
+    areas.sort(key=lambda r: (-r["n_cited"], r["area"]))
+    return {"n_negative_responses": n_negative, "n_with_areas": n_with_areas, "areas": areas}
+
+
+def guidance_for_cited_areas(areas: list, max_rules_per_area: int = 3) -> list:
+    """What to strengthen in each area the donor raised, read straight from the hand-edited
+    expert-system rule base (knowledge/rules/*.yaml, via utils.inference.load_rule_base()) --
+    the same fix text the on-screen "Priority fixes" list uses. Deterministic, no AI, nothing
+    generated: an area with no rules ("Other") simply yields no entry.
+
+    Returns [{"area", "description", "rules": [{"rationale", "source"}, ...]}, ...] in the
+    order given, de-duplicated."""
+    try:
+        from utils.inference import load_rule_base
+        rules = load_rule_base()
+    except Exception:
+        return []
+    out = []
+    for area in dict.fromkeys(areas or []):
+        if area not in CITED_AREAS or area == "Other":
+            continue
+        matched = [
+            {"rationale": " ".join(str(r.get("rationale") or "").split()),
+             "source": str(r.get("source") or "").strip()}
+            for r in rules if r.get("criterion") == area and r.get("rationale")
+        ][:max_rules_per_area]
+        if matched:
+            out.append({"area": area, "description": CITED_AREAS[area], "rules": matched})
+    return out

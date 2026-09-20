@@ -15493,6 +15493,10 @@ def _render_admin_view():
     _render_admin_outcome_stats()
 
     st.divider()
+    st.markdown("#### What donors raised (revisions requested / rejected)")
+    _render_admin_cited_area_stats()
+
+    st.divider()
     st.markdown("#### Rule dispute counts (expert-system rule base)")
     _render_admin_rule_dispute_stats()
 
@@ -15782,6 +15786,49 @@ def _render_admin_outcome_stats() -> None:
     )
 
 
+def _render_admin_cited_area_stats() -> None:
+    """What donors raised when they asked for revisions or rejected a report, from
+    utils.outcomes.compute_cited_area_stats() -- anonymized (hash-keyed) enum data, same privacy
+    model as _render_admin_outcome_stats() above. An area's share is withheld below
+    MIN_BAND_SAMPLE respondents. This checks our 8 criteria against real donor feedback; it is
+    never an input to any score."""
+    try:
+        import pandas as pd
+        from utils.outcomes import compute_cited_area_stats, MIN_BAND_SAMPLE, CITED_AREAS
+        stats = compute_cited_area_stats()
+    except Exception as exc:
+        st.warning(f"Could not load donor-cited area stats. ({type(exc).__name__})")
+        return
+
+    if not stats["areas"]:
+        st.caption("No donor-cited areas recorded yet.")
+        return
+
+    st.caption(
+        f"{stats['n_with_areas']} of {stats['n_negative_responses']} revised/rejected responses "
+        f"named at least one area. Share = respondents citing the area / respondents naming any "
+        f"area — withheld below {MIN_BAND_SAMPLE} respondents. A signal for reviewing the rule "
+        f"base, never a score input."
+    )
+    df = pd.DataFrame([
+        {
+            "area": r["area"],
+            "what_donors_said": CITED_AREAS.get(r["area"], ""),
+            "times_cited": r["n_cited"],
+            "share": f"{r['share_pct']}%" if r["share_pct"] is not None else f"(fewer than {MIN_BAND_SAMPLE} respondents)",
+        }
+        for r in stats["areas"]
+    ])
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Download donor-cited areas (CSV)",
+        data=df.to_csv(index=False).encode("utf-8"),
+        file_name="impactproof_donor_cited_areas.csv",
+        mime="text/csv",
+        key="_cited_area_stats_dl",
+    )
+
+
 def _render_admin_rule_dispute_stats() -> None:
     """Laudon Ch.11, C6: raw dispute count per expert-system rule (knowledge/rules/*.yaml),
     from utils.rule_disputes.get_dispute_counts() -- anonymized (hash-keyed), no plaintext
@@ -15822,6 +15869,31 @@ def _render_admin_rule_dispute_stats() -> None:
     )
 
 
+def _render_outcome_thanks() -> None:
+    """Confirmation after answering the donor-outcome follow-up, plus -- when the user named
+    areas the donor raised -- what to strengthen in each, read verbatim from the hand-edited
+    rule base (utils.outcomes.guidance_for_cited_areas()). Dismissible; state is set by
+    _render_outcome_followup_banner() just before its rerun."""
+    _t = st.session_state.get("_outcome_thanks")
+    if not _t:
+        return
+    with st.container(border=True):
+        st.success("Thanks — recorded." + (_t.get("payoff") or ""))
+        _guidance = _t.get("guidance") or []
+        for _g in _guidance:
+            st.markdown(f"**{_g['area']}** — the donor raised that {_g['description']}. What to strengthen:")
+            for _r in _g["rules"]:
+                st.caption(f"- {_r['rationale']}")
+        if _guidance:
+            st.caption(
+                "This is read straight from ImpactProof's rule base — the same checks behind "
+                "your score. Nothing here is generated."
+            )
+        if st.button("Got it", key="_outcome_thanks_dismiss"):
+            st.session_state.pop("_outcome_thanks", None)
+            st.rerun()
+
+
 def _render_outcome_followup_banner(email: str) -> None:
     """Shown once per visit, at most one pending item at a time (the oldest), asking whether
     a previously-downloaded Readiness Card/Excel workbook was accepted by the donor.
@@ -15829,7 +15901,10 @@ def _render_outcome_followup_banner(email: str) -> None:
     reappears, matching the "schedule a follow-up... on their next visit" ask without being
     a recurring nag if the user ignores it."""
     try:
-        from utils.outcomes import get_pending_followup, record_response, skip_followup, RESPONSE_OPTIONS
+        from utils.outcomes import (
+            get_pending_followup, record_response, skip_followup, RESPONSE_OPTIONS,
+            NEGATIVE_RESPONSES, CITED_AREAS,
+        )
         _fb = get_pending_followup(email)
     except Exception:
         _fb = None
@@ -15846,32 +15921,65 @@ def _render_outcome_followup_banner(email: str) -> None:
             "Outcome", list(RESPONSE_OPTIONS), key=f"_outcome_choice_{_fb['id']}",
             horizontal=True, label_visibility="collapsed",
         )
+        # Donor-reason capture (Laudon & Laudon 2020, Fig. 1.4 Feedback stage): a negative
+        # decision is the moment the loop can learn something -- which of our checks the
+        # donor actually cared about. Optional, enum-only, asked only on a negative answer.
+        _cited = []
+        if _choice in NEGATIVE_RESPONSES:
+            _cited = st.multiselect(
+                "What did the donor raise? (optional)",
+                options=list(CITED_AREAS),
+                format_func=lambda a: CITED_AREAS[a].capitalize() if a == "Other" else f"{a} — {CITED_AREAS[a]}",
+                key=f"_outcome_areas_{_fb['id']}",
+            )
+            st.caption(
+                "Anonymous. Helps us check our checks against what donors really say — "
+                "and shows you what to strengthen."
+            )
         _oc1, _oc2 = st.columns([1, 4])
         with _oc1:
             if st.button("Submit", key=f"_outcome_submit_{_fb['id']}", type="primary"):
                 try:
-                    record_response(_fb["id"], email, _choice)
+                    _saved = record_response(_fb["id"], email, _choice)
                 except Exception:
-                    pass
-                # Payoff for answering: this data previously only surfaced on the
-                # admin-only dashboard -- the people who actually supply it never
-                # saw anything back. Show their own band's real acceptance rate
-                # when there's enough sample to state one honestly.
-                _payoff = ""
-                try:
-                    from utils.outcomes import compute_acceptance_stats, MIN_BAND_SAMPLE
-                    for _row in compute_acceptance_stats():
-                        if _row.get("score_band") == _fb.get("score_band") and _row.get("acceptance_rate") is not None:
-                            _payoff = (
-                                f" Reports scoring in the **{_fb['score_band']}** band were accepted "
-                                f"by donors {_row['acceptance_rate']}% of the time (n={_row['n_decided']})."
-                            )
-                            break
-                except Exception:
-                    pass
-                st.success("Thanks — recorded." + _payoff)
-                st.session_state.pop("_top_banner_cache", None)
-                st.rerun()
+                    _saved = False
+                if not _saved:
+                    # Previously this said "Thanks — recorded" regardless of whether
+                    # anything was written; now that cited areas hang off a recorded
+                    # response, the two must not be confused.
+                    st.warning("Couldn't record that just now — please try again in a moment.")
+                else:
+                    _guidance = []
+                    if _cited:
+                        try:
+                            from utils.outcomes import record_cited_areas, guidance_for_cited_areas
+                            record_cited_areas(_fb["id"], email, _cited)
+                            _guidance = guidance_for_cited_areas(_cited)
+                        except Exception:
+                            pass
+                    # Payoff for answering: this data previously only surfaced on the
+                    # admin-only dashboard -- the people who actually supply it never
+                    # saw anything back. Show their own band's real acceptance rate
+                    # when there's enough sample to state one honestly.
+                    _payoff = ""
+                    try:
+                        from utils.outcomes import compute_acceptance_stats, MIN_BAND_SAMPLE
+                        for _row in compute_acceptance_stats():
+                            if _row.get("score_band") == _fb.get("score_band") and _row.get("acceptance_rate") is not None:
+                                _payoff = (
+                                    f" Reports scoring in the **{_fb['score_band']}** band were accepted "
+                                    f"by donors {_row['acceptance_rate']}% of the time (n={_row['n_decided']})."
+                                )
+                                break
+                    except Exception:
+                        pass
+                    # Held in session_state and rendered by _render_outcome_thanks() on the
+                    # NEXT run: this banner only renders while a follow-up is pending, so a
+                    # st.success() drawn here was discarded by the st.rerun() below (which
+                    # is also why the payoff text above was never actually seen).
+                    st.session_state["_outcome_thanks"] = {"payoff": _payoff, "guidance": _guidance}
+                    st.session_state.pop("_top_banner_cache", None)
+                    st.rerun()
         with _oc2:
             if st.button("Skip", key=f"_outcome_skip_{_fb['id']}"):
                 try:
@@ -16236,6 +16344,7 @@ def main():
     if st.session_state.get("_show_my_audits"):
         render_my_audits_page()
         return
+    _render_outcome_thanks()
     _outcome_email = st.session_state.get("user_email", "")
     if _outcome_email:
         # This whole block used to run its full eligibility computation --
