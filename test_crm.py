@@ -345,11 +345,23 @@ def run_build_behavioral_segments():
     failures = []
     import utils.customer_profiles as customer_profiles
     original_list = customer_profiles.list_customer_profiles
+    # build_behavioral_segments() takes no `now`/calendar arguments -- it classifies
+    # against the REAL clock and the real knowledge/mel_calendar.yaml, unlike
+    # run_compute_behavioral_segment() above, which injects both. Anchoring these
+    # profiles to the fixed _UTC_NOW (2026-06-15) made this test rot as real time
+    # moved on: a "1 day ago" account became ~100 days quiet and correctly stopped
+    # being "embedded". Anchor to the real clock instead. Activity 1 day ago never
+    # trips the reporting-window/dormant checks (both need > CHURN_WINDOW_DAYS quiet),
+    # so the expected buckets hold in every calendar month, on any date.
+    _real_now = datetime.now(timezone.utc)
     profiles = [
-        _profile(email="lapsed@example.com", last_active_at=_UTC_NOW - timedelta(days=400), total_assessments=5),
-        _profile(email="trial@example.com", last_active_at=_UTC_NOW - timedelta(days=1), total_assessments=1),
-        _profile(email="embedded@example.com", last_active_at=_UTC_NOW - timedelta(days=1),
-                 total_assessments=6, revision_count_last_30d=1),
+        _profile(email="lapsed@example.com", signup_at=_real_now - timedelta(days=600),
+                 last_active_at=_real_now - timedelta(days=400), total_assessments=5, computed_at=_real_now),
+        _profile(email="trial@example.com", signup_at=_real_now - timedelta(days=200),
+                 last_active_at=_real_now - timedelta(days=1), total_assessments=1, computed_at=_real_now),
+        _profile(email="embedded@example.com", signup_at=_real_now - timedelta(days=200),
+                 last_active_at=_real_now - timedelta(days=1),
+                 total_assessments=6, revision_count_last_30d=1, computed_at=_real_now),
     ]
     customer_profiles.list_customer_profiles = lambda: profiles
     try:
@@ -411,13 +423,18 @@ def run_compute_behavioral_churn_rate():
     failures = []
     import utils.customer_profiles as customer_profiles
     original_list = customer_profiles.list_customer_profiles
+    # compute_behavioral_churn_rate() classifies against the REAL clock (same reason as
+    # run_build_behavioral_segments()/run_compute_cltv_by_segment()) -- anchoring these to
+    # the fixed _UTC_NOW made "healthy" accounts drift into at_risk as real time moved on.
+    _real_now = datetime.now(timezone.utc)
     # 3 lapsed (churned) + 7 healthy/recent (not churned) = 10, clears MIN_CHURN_SAMPLE.
     profiles = [
-        _profile(email=f"lapsed{i}@example.com", last_active_at=_UTC_NOW - timedelta(days=400),
-                 total_assessments=5)
+        _profile(email=f"lapsed{i}@example.com", signup_at=_real_now - timedelta(days=600),
+                 last_active_at=_real_now - timedelta(days=400), total_assessments=5)
         for i in range(3)
     ] + [
-        _profile(email=f"healthy{i}@example.com", last_active_at=_UTC_NOW - timedelta(days=5),
+        _profile(email=f"healthy{i}@example.com", signup_at=_real_now - timedelta(days=200),
+                 last_active_at=_real_now - timedelta(days=5),
                  total_assessments=5, assessments_last_30d=1)
         for i in range(7)
     ]
