@@ -547,7 +547,55 @@ def run_head_tail_truncate():
           "(annex-preserving), degenerate tail_chars stays capped at max_chars.")
 
 
+def run_signin_entry_points():
+    """Laudon & Laudon (2020) Fig. 1.4 pass: an explicit "Sign in" front door.
+    _open_signin() must raise the overlay flag and mirror it into the URL, and a
+    refresh on ?signin=1 must restore it. st.rerun/st.query_params are swapped for
+    fakes -- bare mode has no real script runner to rerun or a browser URL."""
+    failures = []
+    real_rerun = st.rerun
+    real_qp = st.query_params
+    reruns = []
+    st.rerun = lambda *a, **k: reruns.append(1)
+    try:
+        st.session_state.clear()
+        st.query_params = {}
+        app._open_signin()
+        if not st.session_state.get("_show_signin"):
+            failures.append("_open_signin() did not set the _show_signin overlay flag")
+        if st.query_params.get("signin") != "1":
+            failures.append("_open_signin() did not mirror the overlay into ?signin=1")
+        if len(reruns) != 1:
+            failures.append(f"_open_signin() should rerun exactly once, got {len(reruns)}")
+
+        # A refresh on ?signin=1 restores the overlay.
+        st.session_state.clear()
+        st.query_params = {"signin": "1"}
+        app._init_from_query_params()
+        if not st.session_state.get("_show_signin"):
+            failures.append("?signin=1 did not restore the sign-in overlay on a fresh session")
+
+        # Without the param, nothing is opened behind the user's back.
+        st.session_state.clear()
+        st.query_params = {}
+        app._init_from_query_params()
+        if st.session_state.get("_show_signin"):
+            failures.append("sign-in overlay opened without ?signin=1")
+    finally:
+        st.rerun = real_rerun
+        st.query_params = real_qp
+        st.session_state.clear()
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: sign-in entry points -- overlay flag + URL mirroring, refresh restore, no spurious open.")
+
+
 if __name__ == "__main__":
+    run_signin_entry_points()
     run_user_email_overwrite_guard()
     run_portfolio_heatmap_sample_gate()
     run_readiness_card_crosswalk_tags()

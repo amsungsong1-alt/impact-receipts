@@ -2442,6 +2442,8 @@ def _init_from_query_params() -> None:
     # Track referral source for conversion analytics
     if "ref" in _p:
         st.session_state["_referral_source"] = _p["ref"]
+    if _p.get("signin") == "1":
+        st.session_state["_show_signin"] = True
     if _p.get("billing") == "1":
         st.session_state["_show_billing"] = True
     if _p.get("my_audits") == "1":
@@ -5594,6 +5596,38 @@ def render_pricing_page():
         st.caption("✓ Notified — we'll reply within 24 hours.")
 
 
+def _open_signin() -> None:
+    """Single entry point for every "Sign in" button (landing header,
+    sidebar) -- same overlay-flag-plus-query-param pattern as billing/
+    my_audits, so a refresh on the sign-in page stays on it."""
+    st.session_state["_show_signin"] = True
+    st.query_params["signin"] = "1"
+    st.rerun()
+
+
+def render_signin_page():
+    """Explicit sign-in front door (Laudon & Laudon Fig. 1.4 -- the feedback
+    loop only closes for a returning user if there's an obvious way back in).
+    Until now login was only ever offered at the moment a gated feature was
+    clicked, so a returning visitor whose session token had lapsed had no
+    entry point at all. Reuses _render_email_gate_inline() unchanged -- same
+    magic-link + 6-digit-code flow, same rate limits, same privacy
+    disclosure. main() closes this overlay once user_email is set, so a
+    successful login lands the user back on the normal screen."""
+    if st.button("← Back", key="signin_back"):
+        st.session_state.pop("_show_signin", None)
+        st.query_params.pop("signin", None)
+        st.rerun()
+
+    st.markdown("## Sign in to ImpactProof")
+    st.caption(
+        "Pick up where you left off — your score-revision history, donor-outcome "
+        "follow-ups, and any audits you chose to save are tied to your email. "
+        "New here? The same form creates your account."
+    )
+    _render_email_gate_inline("_signin")
+
+
 def render_billing_page():
     """Billing & account settings — current plan, invoice history,
     cancellation, and signed-in devices. Shown when _show_billing=True."""
@@ -6122,6 +6156,16 @@ def render_screen_0():
             '</span>'
             '</div>'
         )
+    # ── Returning-user sign-in ─────────────────────────────────────────────
+    # Login was previously only offered when a gated feature was clicked --
+    # a returning visitor had no way to sign in from the front page.
+    _, _sign_c2 = st.columns([4, 1])
+    with _sign_c2:
+        if st.session_state.get("user_email"):
+            st.caption(f"Signed in as **{st.session_state['user_email']}**")
+        elif st.button("🔐 Sign in", key="landing_signin_btn", use_container_width=True):
+            _open_signin()
+
     # ── Hero ──────────────────────────────────────────────────────────────
     st.markdown(
         f"""
@@ -15941,6 +15985,11 @@ def main():
     _init_session_state()
 
     with st.sidebar:
+        _sb_email = st.session_state.get("user_email", "")
+        if _sb_email:
+            st.caption(f"Signed in as **{_sb_email}**")
+        elif st.button("🔐 Sign in", key="sidebar_signin_btn", use_container_width=True):
+            _open_signin()
         st.toggle(
             "⚡ Low-bandwidth mode",
             key="lite_mode",
@@ -16051,6 +16100,16 @@ def main():
     if st.query_params.get("admin") == "1":
         _render_admin_view()
         return
+    # Sign-in overlay — shown regardless of screen; closes itself as soon as
+    # the visitor is logged in, so a successful login falls through to
+    # whichever screen they were on rather than stranding them here.
+    if st.session_state.get("_show_signin"):
+        if st.session_state.get("user_email"):
+            st.session_state.pop("_show_signin", None)
+            st.query_params.pop("signin", None)
+        else:
+            render_signin_page()
+            return
     # Pricing overlay — shown regardless of screen
     if st.session_state.get("_show_pricing"):
         render_pricing_page()
