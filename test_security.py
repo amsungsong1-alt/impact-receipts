@@ -594,8 +594,68 @@ def run_signin_entry_points():
     print("PASS: sign-in entry points -- overlay flag + URL mirroring, refresh restore, no spurious open.")
 
 
+def run_loop_renderers():
+    """Result-card computation chain (Processing) and revision fix->change ledger
+    (Feedback) render without raising -- populated, sparse, and degraded inputs."""
+    failures = []
+    import copy
+    import utils.assessment_facts as assessment_facts
+    from test_app import CASES
+
+    st.session_state.clear()
+    st.session_state["_export_ref_timestamp"] = "20260920_101500"
+    for label, sub in (("strong", copy.deepcopy(CASES["strong"])), ("sparse", {"evidence": []})):
+        try:
+            app._render_computation_chain(sub, evaluator.evaluate_submission(sub))
+        except Exception as exc:
+            failures.append(f"_render_computation_chain raised on the {label} case: {exc!r}")
+    try:
+        app._render_computation_chain({"evidence": []}, {})  # a bare/legacy evaluation dict
+    except Exception as exc:
+        failures.append(f"_render_computation_chain raised on an empty evaluation: {exc!r}")
+
+    delta = {"parent_assessment_id": "ASM-P", "parent_weakest_dimension": "Directness",
+             "weakest_dimension": "Verification"}
+    real_get = assessment_facts.get_rule_changes
+    st.session_state["user_email"] = "mel@example.com"
+    try:
+        for label, fake in (
+            ("populated", lambda *a, **k: {
+                "cleared": [{"rule_id": "r1", "criterion": "Directness", "rationale": "Add a primary record."}],
+                "still_firing": [{"rule_id": "r2", "criterion": "Verification", "rationale": ""}],
+                "newly_fired": [{"rule_id": "r3", "criterion": "Recency", "rationale": "Update the date."}],
+                "rule_base_changed": True}),
+            ("empty", lambda *a, **k: {"cleared": [], "still_firing": [], "newly_fired": [], "rule_base_changed": False}),
+            ("unavailable", lambda *a, **k: None),
+            ("raises", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down"))),
+        ):
+            assessment_facts.get_rule_changes = fake
+            try:
+                app._render_fix_change_ledger(delta, "ASM-C")
+            except Exception as exc:
+                failures.append(f"_render_fix_change_ledger raised on the {label} ledger: {exc!r}")
+        # No ledger AND no weakest-link movement -> silently renders nothing, never raises.
+        assessment_facts.get_rule_changes = lambda *a, **k: None
+        try:
+            app._render_fix_change_ledger({"parent_assessment_id": "ASM-P"}, "ASM-C")
+        except Exception as exc:
+            failures.append(f"_render_fix_change_ledger raised with nothing to show: {exc!r}")
+    finally:
+        assessment_facts.get_rule_changes = real_get
+        st.session_state.clear()
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: loop renderers -- computation chain and fix->change ledger render without raising "
+          "across populated/sparse/unavailable/erroring inputs.")
+
+
 if __name__ == "__main__":
     run_signin_entry_points()
+    run_loop_renderers()
     run_user_email_overwrite_guard()
     run_portfolio_heatmap_sample_gate()
     run_readiness_card_crosswalk_tags()

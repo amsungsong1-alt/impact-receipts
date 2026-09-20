@@ -242,3 +242,65 @@ def record_assessment_facts(email: str, submission: dict, ev: dict, ref_id: str 
             session.commit()
     except Exception:
         pass
+
+
+def get_rule_changes(email: str, child_ref_id: str, parent_ref_id: str) -> dict | None:
+    """Laudon & Laudon (2020) Fig. 1.4, Feedback stage: a revision's before/after
+    SCORES already exist (assessment_links.get_delta()); this answers the question
+    that makes the loop actually close -- which specific problems did the revision
+    fix, which are still open, and did it introduce any new ones?
+
+    Compares the two runs' fired rule sets from `rules_fired` (rule ids/criteria only,
+    never free text -- see this module's docstring). Fully deterministic, no AI.
+    Diffing the submission fields themselves is deliberately NOT possible: submission
+    content is never stored outside the opt-in, encrypted `audits` table.
+
+    Scoped by user_hash so an account only ever compares its own runs. Returns None
+    when either run can't be found (Ch.6 tables missing, no engine, unknown ref) --
+    callers then just omit the ledger, never guess one. `rule_base_changed` is True
+    when the two runs were scored under different rule-base versions, since a rule
+    edited or removed in between would otherwise look "resolved" by the revision."""
+    if not (email and child_ref_id and parent_ref_id):
+        return None
+    engine = _get_engine()
+    if not engine:
+        return None
+    try:
+        user_hash = session_hash(email)
+        with Session(engine) as session:
+            def _fired(ref_id: str, newest_first: bool):
+                order = Assessment.id.desc() if newest_first else Assessment.id.asc()
+                row = (session.query(Assessment)
+                       .filter(Assessment.ref_id == ref_id, Assessment.user_hash == user_hash)
+                       .order_by(order).first())
+                if row is None:
+                    return None, set()
+                fired = session.query(RuleFired).filter(RuleFired.assessment_id == row.id).all()
+                return {r.rule_id: r.criterion for r in fired}, {r.rule_base_version for r in fired if r.rule_base_version}
+
+            child, child_versions = _fired(child_ref_id, True)
+            parent, parent_versions = _fired(parent_ref_id, False)
+        if child is None or parent is None:
+            return None
+
+        try:
+            from utils.inference import load_rule_base
+            rationale_by_id = {r.get("id"): (r.get("rationale") or "").strip() for r in load_rule_base()}
+        except Exception:
+            rationale_by_id = {}
+
+        def _entries(rule_ids, source: dict) -> list:
+            return [
+                {"rule_id": rid, "criterion": source[rid],
+                 "rationale": " ".join(rationale_by_id.get(rid, "").split())}
+                for rid in sorted(rule_ids)
+            ]
+
+        return {
+            "cleared": _entries(set(parent) - set(child), parent),
+            "still_firing": _entries(set(parent) & set(child), child),
+            "newly_fired": _entries(set(child) - set(parent), child),
+            "rule_base_changed": bool(parent_versions and child_versions and parent_versions != child_versions),
+        }
+    except Exception:
+        return None

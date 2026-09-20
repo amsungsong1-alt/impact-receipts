@@ -5361,6 +5361,48 @@ def _render_revision_delta_strip(delta: dict) -> None:
     )
 
 
+def _render_fix_change_ledger(delta: dict, child_id: str) -> None:
+    """Laudon & Laudon (2020) Fig. 1.4, Feedback stage: record what actually changed
+    as a result of a review, not just that the score moved. Deterministic diff of the
+    two runs' fired rules (utils.assessment_facts.get_rule_changes()); the caller
+    supplies a freshly-read user_email, per this app's row-isolation convention."""
+    _email = st.session_state.get("user_email", "")
+    try:
+        from utils.assessment_facts import get_rule_changes
+        _changes = get_rule_changes(_email, child_id, delta.get("parent_assessment_id", ""))
+    except Exception:
+        _changes = None
+
+    _prev_dim = delta.get("parent_weakest_dimension") or ""
+    _now_dim = delta.get("weakest_dimension") or ""
+    if _changes is None and not (_prev_dim and _now_dim):
+        return
+
+    with st.container(border=True):
+        st.markdown("**What changed since your first attempt**")
+        if _prev_dim and _now_dim:
+            if _prev_dim == _now_dim:
+                st.caption(f"🔍 Weakest link is still **{_now_dim}**.")
+            else:
+                st.caption(f"🔍 Weakest link moved from **{_prev_dim}** to **{_now_dim}**.")
+        if _changes is None:
+            return
+        for _e in _changes["cleared"]:
+            st.markdown(f"✅ **Resolved — {_e['criterion']}.** {_e['rationale'] or _e['rule_id']}")
+        for _e in _changes["still_firing"]:
+            st.markdown(f"⚠️ **Still open — {_e['criterion']}.** {_e['rationale'] or _e['rule_id']}")
+        for _e in _changes["newly_fired"]:
+            st.markdown(f"🆕 **New issue — {_e['criterion']}.** {_e['rationale'] or _e['rule_id']}")
+        if not (_changes["cleared"] or _changes["still_firing"] or _changes["newly_fired"]):
+            st.caption("No fix rules fired on either run.")
+        if _changes["rule_base_changed"]:
+            st.caption(
+                "Note: the rule base was updated between these two runs, so a rule shown as "
+                "resolved may reflect that change rather than your edit."
+            )
+        st.caption("Compares which rules fired on each run. Your text itself isn't stored, so field-by-field edits can't be shown.")
+
+
 def _render_computation_chain(submission: dict, ev: dict) -> None:
     """Laudon & Laudon (2020) Fig. 1.4, Processing stage: show the transformation from
     declared data to the final status, not just the end number. Display-only over
@@ -10225,6 +10267,7 @@ def render_screen_2():
             _asm_delta = None
         if _asm_delta:
             _render_revision_delta_strip(_asm_delta)
+            _render_fix_change_ledger(_asm_delta, _asm_current_ids[0])
             # C6 -- Laudon Ch.9, testimonial_ask lifecycle trigger: a
             # substantial score improvement on a revision is the best
             # conversion moment for social proof. Checked here (not in the

@@ -204,8 +204,88 @@ def run_date_parsing():
     print("PASS: _parse_date — handles known formats, degrades to None for anything ambiguous, never raises.")
 
 
+def run_rule_changes_ledger():
+    """Feedback-stage fix->change ledger (Laudon & Laudon 2020, Fig. 1.4):
+    get_rule_changes() diffs the fired-rule sets of a revision and its parent."""
+    failures = []
+    original_get_engine = af._get_engine
+    engine = _fresh_engine()
+    af._get_engine = lambda: engine
+    email = "mel@example.com"
+    real_rule = "directness_no_primary_record"  # ships in knowledge/rules/directness.yaml
+    try:
+        def _trace(*fired):
+            return [{"rule_id": rid, "criterion": crit, "fired": True} for rid, crit in fired]
+
+        af.record_assessment_facts(email, _submission(), _ev(
+            rule_trace=_trace((real_rule, "Directness"), ("not_a_real_rule", "Verification")),
+            rule_base_version="2026.07.1"), ref_id="ASM-PARENT")
+        af.record_assessment_facts(email, _submission(), _ev(
+            rule_trace=_trace(("not_a_real_rule", "Verification"), ("brand_new_rule", "Recency")),
+            rule_base_version="2026.07.1"), ref_id="ASM-CHILD")
+
+        changes = af.get_rule_changes(email, "ASM-CHILD", "ASM-PARENT")
+        if changes is None:
+            failures.append("expected a ledger for two known runs, got None")
+        else:
+            if [e["rule_id"] for e in changes["cleared"]] != [real_rule]:
+                failures.append(f"cleared should be exactly the rule only the parent fired, got {changes['cleared']}")
+            if [e["rule_id"] for e in changes["still_firing"]] != ["not_a_real_rule"]:
+                failures.append(f"still_firing should be the rule both fired, got {changes['still_firing']}")
+            if [e["rule_id"] for e in changes["newly_fired"]] != ["brand_new_rule"]:
+                failures.append(f"newly_fired should be the rule only the child fired, got {changes['newly_fired']}")
+            if changes["cleared"] and changes["cleared"][0]["criterion"] != "Directness":
+                failures.append("cleared entry must carry the stored criterion")
+            if changes["cleared"] and not changes["cleared"][0]["rationale"]:
+                failures.append("a rule in the live rule base should carry its rationale text")
+            if changes["still_firing"] and changes["still_firing"][0]["rationale"] != "":
+                failures.append("a rule id absent from the rule base must get an empty rationale, never an invented one")
+            if changes["rule_base_changed"]:
+                failures.append("same rule-base version on both runs -> rule_base_changed must be False")
+
+        # A different account (different hash) must never see this user's runs.
+        if af.get_rule_changes("someone_else@example.com", "ASM-CHILD", "ASM-PARENT") is not None:
+            failures.append("get_rule_changes leaked a ledger across different email hashes")
+
+        # Unknown ref / missing arguments -> None, never a guessed ledger.
+        if af.get_rule_changes(email, "ASM-CHILD", "ASM-DOES-NOT-EXIST") is not None:
+            failures.append("unknown parent ref should return None")
+        if af.get_rule_changes(email, "", "ASM-PARENT") is not None or af.get_rule_changes("", "ASM-CHILD", "ASM-PARENT") is not None:
+            failures.append("empty email/ref should return None")
+
+        # Different rule-base versions between the two runs must be flagged.
+        af.record_assessment_facts(email, _submission(), _ev(
+            rule_trace=_trace(("not_a_real_rule", "Verification")),
+            rule_base_version="2026.08.1"), ref_id="ASM-CHILD-V2")
+        versioned = af.get_rule_changes(email, "ASM-CHILD-V2", "ASM-PARENT")
+        if not versioned or not versioned["rule_base_changed"]:
+            failures.append("different rule_base_version across runs must set rule_base_changed")
+
+        # Both runs with no fired rules is a valid, empty ledger (not None).
+        af.record_assessment_facts(email, _submission(), _ev(rule_trace=[]), ref_id="ASM-EMPTY-A")
+        af.record_assessment_facts(email, _submission(), _ev(rule_trace=[]), ref_id="ASM-EMPTY-B")
+        empty = af.get_rule_changes(email, "ASM-EMPTY-B", "ASM-EMPTY-A")
+        if empty is None or empty["cleared"] or empty["still_firing"] or empty["newly_fired"]:
+            failures.append(f"two runs with no fired rules should give an empty ledger, got {empty}")
+
+        af._get_engine = lambda: None
+        if af.get_rule_changes(email, "ASM-CHILD", "ASM-PARENT") is not None:
+            failures.append("no engine should return None, not raise")
+    finally:
+        af._get_engine = original_get_engine
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: rule-change ledger — cleared/still-open/new diff, hash isolation, rule-base-version flag, "
+          "no invented rationale, graceful None on unknown refs/no engine.")
+
+
 if __name__ == "__main__":
     run_record_assessment_facts_full()
     run_never_writes_free_text()
     run_degrades_gracefully()
     run_date_parsing()
+    run_rule_changes_ledger()
