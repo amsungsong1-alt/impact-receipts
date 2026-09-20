@@ -678,9 +678,46 @@ consequential open item; `resistance_analysis.md` states its own gain-not-loss r
 design intention read from the architecture, not validated user feedback. `pitch_spine.md`
 compresses all six into a five-slide, ~770-word argument that introduces zero new facts.
 
+## Information-system cycle alignment (Laudon & Laudon 2020, Fig. 1.4) — Phase 1
+
+Maps the app onto Input → Processing → Output → Feedback → Environment, with the logframe as the
+meta-layer ("formal system") governing all four. Most of the loop already existed
+(provenance checklist/extraction flags = Input; `evaluator.py` + `rule_trace` = Processing;
+Readiness Card/Excel/`?verify=` = Output; outcome banner/revision delta/rule disputes/trends =
+Feedback) — Phase 1 makes it visible without new schema or any scoring change:
+
+- **Sign-in front door.** Login was only ever offered when a gated feature was clicked, so a
+  returning visitor with a lapsed session token had no entry point. `app.py::render_signin_page()`
+  is a `_show_signin`/`?signin=1` overlay (same pattern as billing/my_audits) around the unchanged
+  `_render_email_gate_inline()`; `_open_signin()` is the one entry point, wired to a landing-page
+  header button and the sidebar (which also shows "Signed in as …"). `main()` closes the overlay
+  itself once `user_email` is set. There is deliberately no new sign-out control — the billing
+  page's per-device "Sign out" already exists.
+- **Processing — computation chain.** `utils/computation_chain.py::build_computation_chain()` is a
+  pure read over `evaluate_submission()`'s own output (declared inputs → quality flags →
+  8 per-criterion scores → adjustments → axis totals → org-type threshold → status), rendered by
+  `app.py::_render_computation_chain()` as a "How this result was computed" expander plus a
+  provenance caption. It never recomputes a score, so it cannot drift from the engine. **The
+  provenance line only reports what the user self-declared** ("N evidence items described · M of 6
+  provenance checks answered · all self-declared") — this app holds no field records, so it can't
+  and doesn't claim enumerator/site/record counts.
+- **Feedback — fix→change ledger.** `utils/assessment_facts.py::get_rule_changes()` diffs the
+  fired-rule sets (`rules_fired`, hash-scoped) of a revision and its parent, shown under the
+  existing revision-delta strip by `app.py::_render_fix_change_ledger()` as Resolved / Still open /
+  New. It sets `rule_base_changed` when the two runs used different rule-base versions, since an
+  edited YAML rule would otherwise look "resolved" by the user's revision. Field-by-field diffs are
+  impossible by design — submission text is never stored outside opt-in `audits`.
+
+**Deliberately not built (needs a decision, not a diff):** audience-segmented exports (Phase 2);
+donor-reason capture on the outcome banner (Phase 2); intake fields for source type/site/
+enumerator/date (Phase 3 — new schema and a scoring question); an auto-generated beneficiary
+"community summary" (the app holds no data about beneficiaries' situations, so any text would be
+invented); a Mastercard Foundation crosswalk (no researched source exists in
+`framework_crosswalk.py` yet — must not be guessed).
+
 ## Testing
 
-Forty plain-`assert` golden-test files (10,362 lines total), no pytest, no network calls, no mocking framework
+Forty-one plain-`assert` golden-test files (10,848 lines total), no pytest, no network calls, no mocking framework
 (API-calling functions are tested by temporarily swapping `council._call_haiku`, or
 `utils.paystack.requests`/`utils.db._get_client`/`utils.auth._get_client`, for a fake;
 `test_audits.py`/`test_crm.py`/`test_outcomes.py`/`test_verification.py`/
@@ -754,11 +791,15 @@ python test_impact_linked_readiness.py # Impact-Linked Readiness Module: contrac
                                  # 5-link evidence chain (aggregation_method always missing by
                                  # design), self-declared verification signal, certificate never
                                  # touches confidence_score/clarity_score
+python test_computation_chain.py # Ch.1 Fig. 1.4 Processing stage: chain values equal the engine's own,
+                                 # sparse input reads "not stated" (never guessed), provenance line claims
+                                 # only what was self-declared, PROVENANCE_ANSWER_KEYS in sync with evaluator
 python test_i18n.py             # currency conversion, geoIP routing, ROI copy, Paystack checkout routing
 python test_security.py         # app.py-level regression tests (user_email overwrite guard, portfolio
                                  # heatmap sample gate, Readiness Card crosswalk tags, verify landing page,
                                  # Agency Dashboard MIS/DSS/ESS views, Ch.9 C5 admin RBAC gate + the
-                                 # behavioural CRM dashboard's render-without-raising)
+                                 # behavioural CRM dashboard's render-without-raising; Ch.1 Fig. 1.4:
+                                 # sign-in overlay entry points, computation-chain/fix-change-ledger renderers)
 python test_upload_guard.py     # Ch.8 C1: extension/size/magic-byte checks, macro-bearing Office
                                  # files rejected outright (never sanitized)
 python test_document_retention.py # Ch.8 C1: static source-inspection guard -- fails if any upload
