@@ -3121,6 +3121,68 @@ def _render_evidence_ladder_chart(ladder, key: str):
     st.altair_chart(_evidence_ladder_chart(ladder), use_container_width=True, key=key)
 
 
+def _render_intake_check(slot: int = 1, multi: bool = False) -> None:
+    """Laudon & Laudon (2020) Fig. 1.4, Input stage: show data quality at intake, not only after
+    scoring. The data-quality flags, hedge-language findings and logframe-linkage problems used to
+    appear only on the result card AFTER the user had committed to scoring; the live preview below
+    never showed them. Display-only over utils.intake_check.build_intake_check(), which reuses the
+    evaluator's own checks -- it never scores or alters anything."""
+    s = _slot_suffix(slot)
+    try:
+        from utils.intake_check import build_intake_check
+        # Only the provenance questions this user is actually ASKED (the Evidence tab auto-sets the
+        # rest to "Not applicable"), plus traceability, which is always asked.
+        _keys = list(_PROVENANCE_FOR_EV_TYPE.get(st.session_state.get(f"evidence_type{s}", ""), _PROVENANCE_ALL))
+        _chk = build_intake_check(_build_submission_from_session(slot), _keys + ["auditor_traceable"])
+    except Exception:
+        return
+
+    def _jump(tab: int, key: str, label: str) -> None:
+        if st.button(label, key=key):
+            st.session_state["current_tab"] = tab
+            st.session_state["_scroll_to_content"] = True
+            st.query_params["tab"] = str(tab)
+            st.rerun()
+
+    with st.container(border=True):
+        st.markdown(
+            f"**🔎 Intake check{f' — Result {slot}' if multi else ''}** — what the scorer will see, "
+            "before you commit"
+        )
+        if _chk["all_clear"]:
+            st.success(
+                "Nothing to flag: your indicator is linked, your evidence questions are answered, "
+                "and no data-quality issues were found."
+            )
+            return
+        for _issue in _chk["linkage_issues"]:
+            st.markdown(f"📌 **Logframe:** {_issue}")
+        if _chk["linkage_issues"]:
+            _jump(1, f"intake_go_logframe_{slot}", "→ Go to Logframe")
+        for _flag in _chk["data_quality_flags"]:
+            st.markdown(f"⚠️ {_flag}")
+        if _chk["hedge_phrases"]:
+            st.markdown(
+                f"🗣️ **Hedged wording:** \"{', '.join(_chk['hedge_phrases'])}\" "
+                f"({_chk['hedge_risk']} risk) — this can read as uncertainty to a donor."
+            )
+        _prov = _chk["provenance"]
+        if _prov["unanswered"]:
+            _labels = [
+                _PROVENANCE_LABELS.get(k, "An auditor could retrieve the original records")
+                for k in _prov["unanswered"]
+            ]
+            st.markdown(
+                f"🧾 **Evidence checks:** {_prov['answered']} of {_prov['asked']} answered. Still open: "
+                + "; ".join(_labels) + "."
+            )
+            _jump(2, f"intake_go_evidence_{slot}", "→ Go to Evidence")
+        st.caption(
+            "Data-quality flags and hedged wording are advisory — they don't change your score. "
+            "An unanswered evidence question is scored the same as 'No', never assumed sound."
+        )
+
+
 def _render_live_score_preview(slot: int = 1):
     # Reuse cached evaluation from Tab 3 if available (avoids triple evaluate_submission() call)
     _cache = st.session_state.get("_tab3_ev_cache") if slot == 1 else None
@@ -8131,6 +8193,10 @@ def render_screen_1():
             st.session_state["_tab3_ev_cache"] = {"sub": _tab3_sub, "ev": _tab3_ev}
         except Exception:
             st.session_state.pop("_tab3_ev_cache", None)
+
+        # Intake check first (Fig. 1.4, Input stage): what the scorer will see, before the scores.
+        for _ic_slot in range(1, active + 1):
+            _render_intake_check(_ic_slot, multi=active > 1)
 
         # Live score breakdown — uses cached evaluation for slot 1
         for _lsp_slot in range(1, active + 1):

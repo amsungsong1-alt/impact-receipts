@@ -892,11 +892,116 @@ def run_team_briefs_render():
           "user reflections carried through, degrades without DB, builder failure never breaks the screen.")
 
 
+def run_intake_check_render():
+    """Input stage (Fig. 1.4): the Review tab's intake check renders for clean / flagged / empty /
+    erroring inputs, and its jump buttons actually move the user to the right tab. Bare mode can't
+    click, so st.button/st.rerun are swapped for fakes -- same approach as run_signin_entry_points()."""
+    failures = []
+    import copy
+    from test_app import CASES
+    import utils.intake_check as intake_mod
+
+    real = {n: getattr(st, n) for n in ("button", "rerun", "success", "markdown", "caption")}
+    real_qp = st.query_params
+    real_build = intake_mod.build_intake_check
+    shown = {"success": [], "markdown": [], "caption": []}
+    reruns = []
+
+    st.success = lambda body, *a, **k: shown["success"].append(str(body))
+    st.markdown = lambda body="", *a, **k: shown["markdown"].append(str(body))
+    st.caption = lambda body="", *a, **k: shown["caption"].append(str(body))
+    st.rerun = lambda *a, **k: reruns.append(1)
+
+    def _load(sub_dict: dict, suffix: str = ""):
+        """Put a submission's fields into session_state the way the tabs would (slot 1, no suffix)."""
+        st.session_state.clear()
+        for k, v in (("result_statement", sub_dict.get("result_statement", "")),
+                     ("logframe_indicator", sub_dict.get("logframe_indicator", "")),
+                     ("logframe_baseline", sub_dict.get("logframe_baseline", "")),
+                     ("logframe_target", sub_dict.get("logframe_target", "")),
+                     ("logframe_achievement", sub_dict.get("logframe_achievement", "")),
+                     ("evidence_description", sub_dict["evidence"][0]["description"]),
+                     ("evidence_type", sub_dict["evidence"][0]["type"])):
+            st.session_state[k] = v
+        for form_key, sub_key in (("provenance_sampling", "sampling_documented"), ("provenance_dedup", "double_counting_checked"),
+                                  ("provenance_tool", "collection_tool_named"), ("provenance_independence", "collector_independent"),
+                                  ("provenance_recall", "recall_period_ok"), ("provenance_traceability", "auditor_traceable")):
+            st.session_state[form_key] = sub_dict.get("provenance_checklist", {}).get(sub_key, "Choose an option...")
+        for lst in shown.values():
+            lst.clear()
+        reruns.clear()
+
+    try:
+        st.query_params = {}
+
+        # 1. A complete, consistent submission: one success line, nothing else.
+        st.button = lambda *a, **k: False
+        _load(copy.deepcopy(CASES["strong"]))
+        app._render_intake_check(1)
+        if len(shown["success"]) != 1 or "Nothing to flag" not in shown["success"][0]:
+            failures.append(f"a clean submission should show the all-clear line, got {shown}")
+
+        # 2. A weak one: the engine's own linkage message, an open-evidence line, and the score-effect caption.
+        _load(copy.deepcopy(CASES["weak"]))
+        app._render_intake_check(1)
+        text = " ".join(shown["markdown"])
+        if "No logframe indicator linked" not in text:
+            failures.append("the missing-indicator message (the engine's own words) must appear")
+        if "Evidence checks:" not in text or "answered" not in text:
+            failures.append("open evidence questions must be listed")
+        if shown["success"]:
+            failures.append("a submission with concerns must not show the all-clear line")
+        if not any("scored the same as 'No'" in c for c in shown["caption"]):
+            failures.append("the panel must state precisely what unanswered items do to the score")
+        if "Result 1" in text:
+            failures.append("single-slot runs shouldn't be labelled 'Result 1'")
+        _load(copy.deepcopy(CASES["weak"]))
+        app._render_intake_check(1, multi=True)
+        if "Result 1" not in " ".join(shown["markdown"]):
+            failures.append("multi-slot runs should label each panel with its result number")
+
+        # 3. The jump buttons move the user to the Logframe (1) and Evidence (2) tabs and rerun.
+        for key, tab in (("intake_go_logframe_1", "1"), ("intake_go_evidence_1", "2")):
+            _load(copy.deepcopy(CASES["weak"]))
+            st.query_params = {}
+            st.button = lambda label, key_=None, **k: k.get("key", key_) == key
+            app._render_intake_check(1)
+            if st.session_state.get("current_tab") != int(tab) or st.query_params.get("tab") != tab or len(reruns) != 1:
+                failures.append(f"{key} should jump to tab {tab} and rerun once "
+                                f"(got tab={st.session_state.get('current_tab')!r}, reruns={len(reruns)})")
+
+        # 4. An erroring check never breaks the Review tab.
+        st.button = lambda *a, **k: False
+        _load(copy.deepcopy(CASES["weak"]))
+        intake_mod.build_intake_check = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            app._render_intake_check(1)
+        except Exception as exc:
+            failures.append(f"a failing intake check leaked out of the Review tab: {exc!r}")
+        if shown["success"] or shown["markdown"]:
+            failures.append("a failing check should render nothing, not a half-built panel")
+    finally:
+        for n, fn in real.items():
+            setattr(st, n, fn)
+        st.query_params = real_qp
+        intake_mod.build_intake_check = real_build
+        st.session_state.clear()
+
+    if failures:
+        print("FAILED:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print("PASS: intake check panel -- clear/flagged states, precise score-effect wording, multi-result labels, "
+          "jump buttons reach the right tab, failure renders nothing.")
+
+
 if __name__ == "__main__":
     run_signin_entry_points()
     run_loop_renderers()
     run_donor_reason_flow()
     run_team_briefs_render()
+    run_intake_check_render()
     run_user_email_overwrite_guard()
     run_portfolio_heatmap_sample_gate()
     run_readiness_card_crosswalk_tags()

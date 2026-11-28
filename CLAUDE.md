@@ -754,6 +754,18 @@ above), and audience-specific briefs (Output stage):
   it describes the Confidence/Clarity balance, not why a criterion is weakest, and reads as a
   contradiction on a "what to fix" page.
 
+**Input stage — intake check, shipped:** data-quality flags, hedge language and logframe-linkage
+problems used to appear only on the result card *after* scoring. `utils/intake_check.py::
+build_intake_check()` runs the evaluator's own `evaluate_logframe_linkage()`/
+`check_data_quality_flags()`/`detect_hedge_language()` over the still-being-edited submission (pure,
+no Streamlit/DB/API, never scores or mutates its input — `test_intake_check.py` asserts it equals
+`evaluate_submission()`'s output on every fixture), plus a count of unanswered provenance questions —
+only those the user is actually asked for their evidence type (`_PROVENANCE_FOR_EV_TYPE` +
+`auditor_traceable`); "Not applicable" counts as answered. `app.py::_render_intake_check()` shows it
+on the Review tab above the live score preview, with jump buttons to the Logframe/Evidence tabs and a
+caption stating the exact score effect (flags/hedging advisory; an unanswered provenance question
+scores like "No"). A failing check renders nothing rather than breaking the tab.
+
 **Deliberately not built (needs a decision, not a diff):** intake fields for source type/site/
 enumerator/date (Phase 3 — new schema and a scoring question); an auto-generated beneficiary
 "community summary" (the app holds no data about beneficiaries' situations, so any text would be
@@ -762,7 +774,7 @@ invented); a Mastercard Foundation crosswalk (no researched source exists in
 
 ## Testing
 
-Forty-two plain-`assert` golden-test files (11,478 lines total), no pytest, no network calls, no mocking framework
+Forty-three plain-`assert` golden-test files (11,720 lines total), no pytest, no network calls, no mocking framework
 (API-calling functions are tested by temporarily swapping `council._call_haiku`, or
 `utils.paystack.requests`/`utils.db._get_client`/`utils.auth._get_client`, for a fake;
 `test_audits.py`/`test_crm.py`/`test_outcomes.py`/`test_verification.py`/
@@ -845,6 +857,9 @@ python test_computation_chain.py # Ch.1 Fig. 1.4 Processing stage: chain values 
 python test_briefs.py           # Ch.1 Fig. 1.4 Output stage: programme/learning briefs -- engine values verbatim,
                                  # fixes ranked+capped, sections only with real data, user text HTML-escaped,
                                  # self-contained (no assets/URLs), deterministic, real xhtml2pdf conversion
+python test_intake_check.py     # Ch.1 Fig. 1.4 Input stage: intake check equals the scorer's own linkage/
+                                 # flag/hedge output on every fixture, counts only provenance questions asked,
+                                 # input never mutated, empty/partial drafts degrade without inventing findings
 python test_i18n.py             # currency conversion, geoIP routing, ROI copy, Paystack checkout routing
 python test_security.py         # app.py-level regression tests (user_email overwrite guard, portfolio
                                  # heatmap sample gate, Readiness Card crosswalk tags, verify landing page,
@@ -852,7 +867,7 @@ python test_security.py         # app.py-level regression tests (user_email over
                                  # behavioural CRM dashboard's render-without-raising; Ch.1 Fig. 1.4:
                                  # sign-in overlay entry points, computation-chain/fix-change-ledger renderers,
                                  # the donor-reason outcome-banner submit path + admin panel, the team-briefs
-                                 # prepare/download/fallback flow)
+                                 # prepare/download/fallback flow, the intake-check panel)
 python test_upload_guard.py     # Ch.8 C1: extension/size/magic-byte checks, macro-bearing Office
                                  # files rejected outright (never sanitized)
 python test_document_retention.py # Ch.8 C1: static source-inspection guard -- fails if any upload
